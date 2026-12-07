@@ -39,7 +39,7 @@
 	<config name="minimum_supported_wp_version" value="6.0"/>
 
 	<!-- Check for PHP cross-version compatibility -->
-	<config name="testVersion" value="8.0-"/>
+	<config name="testVersion" value="8.3-"/>
 
 	<!-- wplus-kit: PHP 8.5 deprecations are warnings, which php-lint.sh drops. -->
 	<rule ref="PHPCompatibilityWP">
