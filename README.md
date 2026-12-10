@@ -15,7 +15,7 @@ A modern WordPress theme build system with automated versioning, releases, and G
 ## Prerequisites
 
 -   Node.js 20+ and npm
--   PHP 8.0+
+-   PHP 8.3+
 -   Composer
 -   Git
 

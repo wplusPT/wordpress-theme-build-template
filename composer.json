@@ -4,7 +4,7 @@
     "type": "wordpress-theme",
     "license": "proprietary",
     "require": {
-        "php": ">=8.0",
+        "php": ">=8.3",
         "yahnis-elsts/plugin-update-checker": "^5.0"
     },
     "require-dev": {
