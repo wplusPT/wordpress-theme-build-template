@@ -1,75 +1,119 @@
-name: Release Theme
+name: Release
 
+# Publishes a GitHub release when a version tag is pushed; the theme updater on the client
+# sites installs the zip attached here. Bump the Version in style.css and add the
+# CHANGELOG.md entry in a PR first, then tag the merged commit:
+#   git tag v1.2.3 && git push origin v1.2.3
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+env:
+  # Folder name of the installed theme: the zip unpacks into it.
+  THEME_SLUG: theme-slug
 
 jobs:
   release:
-    name: Build and Release
     runs-on: ubuntu-latest
-
-    permissions:
-      contents: write
-
+    timeout-minutes: 10
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build assets
-        run: npm run build
-
-      - name: Get version from tag
+      # The updater compares the tag with the installed style.css Version, so a release whose
+      # style.css lags behind keeps offering itself as an update.
+      - name: Verify the tag matches the style.css Version
         id: version
         run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
-          echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          version="${GITHUB_REF_NAME#v}"
+          header="$(sed -n 's/^[[:space:]]*Version:[[:space:]]*//p' style.css | head -1 | tr -d '[:space:]')"
+          echo "tag=${GITHUB_REF_NAME} style.css=${header}"
+          if [ "${version}" != "${header}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the style.css Version (${header}). Bump it first."
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Create distribution archive
-        id: archive
+      - name: Set up Node.js
+        if: hashFiles('package.json') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20'
+
+      - name: Set up PHP
+        if: hashFiles('composer.json') != ''
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          tools: composer
+          coverage: none
+
+      - name: Install Composer production dependencies
+        if: hashFiles('composer.json') != ''
+        run: composer install --no-dev --prefer-dist --no-progress --optimize-autoloader
+
+      - name: Build the assets
+        if: hashFiles('package.json') != ''
         run: |
-          # Get theme name from package.json (single source of truth)
-          THEME_NAME=$(node -p "require('./package.json').name")
-          ARCHIVE_NAME="${THEME_NAME}.${VERSION}.zip"
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          npm run build --if-present
 
-          # Create temporary directory for clean theme copy.
-          mkdir -p dist
-
-          # Copy theme files excluding items in .distignore.
-          rsync -av \
-            --exclude-from='.distignore' \
-            --exclude='dist' \
-            ./ "dist/${THEME_NAME}/"
-
-          # Create zip archive.
-          cd dist
-          zip -r "../${ARCHIVE_NAME}" "${THEME_NAME}/"
-          cd ..
-
-          # Output archive name for next steps.
-          echo "archive_name=${ARCHIVE_NAME}" >> $GITHUB_OUTPUT
-          echo "archive_path=${ARCHIVE_NAME}" >> $GITHUB_OUTPUT
+      - name: Build the distribution zip
+        id: archive
         env:
           VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          archive="${THEME_SLUG}.${VERSION}.zip"
+          mkdir -p dist-build
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: ${{ steps.version.outputs.tag }}
-          body: "Release ${{ steps.version.outputs.tag }}"
-          files: ${{ steps.archive.outputs.archive_path }}
-          draft: false
-          prerelease: false
+          # vendor/ ships only when composer.json has production dependencies besides php and
+          # ext-*; the include goes before --exclude-from because the first match wins.
+          vendor_include=()
+          if [ -f composer.json ]; then
+            prod_deps="$(php -r '$r = json_decode(file_get_contents("composer.json"), true)["require"] ?? []; echo implode(" ", array_filter(array_keys($r), fn($k) => "php" !== $k && ! str_starts_with($k, "ext-")));')"
+            if [ -n "${prod_deps}" ]; then
+              echo "Production Composer dependencies (${prod_deps}): including vendor/"
+              vendor_include=(--include='/vendor/***')
+            fi
+          fi
+
+          rsync -a "${vendor_include[@]}" --exclude-from='.distignore' --exclude='dist-build' ./ "dist-build/${THEME_SLUG}/"
+          if [ -f package.json ] && grep -q '"build"' package.json && [ ! -d "dist-build/${THEME_SLUG}/build" ]; then
+            echo "::error::build/ is missing from the zip."
+            exit 1
+          fi
+          (cd dist-build && zip -qr "../${archive}" "${THEME_SLUG}/")
+          echo "path=${archive}" >> "$GITHUB_OUTPUT"
+
+      - name: Extract the changelog for this version
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Version headings look like "## [1.2.3](compare link) (date)" or "## 1.2.3 - date";
+          # the section ends at the next heading of the same level or higher, not at "### Fixed".
+          awk -v ver="${VERSION}" '
+            /^#+ / {
+              level = index($0, " ") - 1
+              if (flag && level <= flag_level) exit
+              line = $0; gsub(/[][]/, " ", line); split(line, words, /[ (]+/)
+              if (!flag && words[2] == ver) { flag = 1; flag_level = level; next }
+            }
+            flag { print }
+          ' CHANGELOG.md > release-notes.md 2>/dev/null || true
+          if [ ! -s release-notes.md ]; then
+            echo "Release ${GITHUB_REF_NAME}." > release-notes.md
+          fi
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" "${ARCHIVE}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md
