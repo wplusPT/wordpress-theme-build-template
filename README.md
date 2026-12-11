@@ -91,7 +91,7 @@ npm run release:major  # 1.0.0 → 2.0.0
 git push --follow-tags # Trigger GitHub Actions
 ```
 
-GitHub Actions automatically builds and publishes a `.zip` release.
+Only `feat:` and `fix:` changes get a release: every release updates the client sites. Tags are `vX.Y.Z`. The release workflow fails when the tag does not match the `style.css` Version, then builds the `.zip` from the tagged commit and publishes it with the matching `CHANGELOG.md` section as notes.
 
 ## What's included?
 
