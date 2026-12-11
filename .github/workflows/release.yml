@@ -81,7 +81,7 @@ jobs:
             fi
           fi
 
-          rsync -a "${vendor_include[@]}" --exclude-from='.distignore' --exclude='dist-build' ./ "dist-build/${THEME_SLUG}/"
+          rsync -a "${vendor_include[@]}" --exclude-from='.distignore' --exclude='/vendor/' --exclude='dist-build' ./ "dist-build/${THEME_SLUG}/"
           if [ -f package.json ] && grep -q '"build"' package.json && [ ! -d "dist-build/${THEME_SLUG}/build" ]; then
             echo "::error::build/ is missing from the zip."
             exit 1
@@ -93,18 +93,17 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          # Version headings look like "## [1.2.3](compare link) (date)" or "## 1.2.3 - date";
-          # the section ends at the next heading of the same level or higher, not at "### Fixed".
+          # Version headings are "## [1.2.3](compare link) (date)", "### [1.2.3]" (standard-version
+          # patches) or "## 1.2.3 - date"; a section runs until the next version heading, so the
+          # "### Bug Fixes" inside it stays in.
           awk -v ver="${VERSION}" '
             /^#+ / {
-              level = index($0, " ") - 1
-              if (flag && level <= flag_level) exit
               line = $0; gsub(/[][]/, " ", line); split(line, words, /[ (]+/)
-              if (!flag && words[2] == ver) { flag = 1; flag_level = level; next }
+              if (words[2] ~ /^[0-9]+\.[0-9]+\.[0-9]+/) { if (flag) exit; if (words[2] == ver) { flag = 1; next } }
             }
             flag { print }
           ' CHANGELOG.md > release-notes.md 2>/dev/null || true
-          if [ ! -s release-notes.md ]; then
+          if ! grep -q '[^[:space:]]' release-notes.md; then
             echo "Release ${GITHUB_REF_NAME}." > release-notes.md
           fi
 
